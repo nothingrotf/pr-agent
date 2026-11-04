@@ -463,11 +463,20 @@ Rules are matched in order against each incoming model request. A rule can match
 - `model`: model ID string (e.g. `"gpt-4o-mini"`)
 - `systemContains`: substring or regex in system message
 - `userContains`: substring or regex in latest user/tool message
-- `hasToolResultFor`: tool name whose result appears in the last turn (e.g. `"execute"`, `"submit_brief"`)
+- `hasToolResultFor`: tool name whose result appears in the last turn (e.g. `"execute"`, `"submit_specialist_brief"`)
 - `turnIndex`: 0-based turn index within that session/phase
 - `times`: how many times this rule may match before being exhausted (default: unlimited, or `1` if `sequence` is not used)
 
 Or a rule can specify `sequence: [ reply1, reply2, ... ]` to step through multi-turn tool calls automatically!
+
+Real tool names by phase:
+- Recon: `execute`, `submit_specialist_brief`
+- Specialist: `execute`, `submit_findings_report`
+- Judgment: `publish_thread`
+- Synthesis: `publish_summary`, `report_obstacle`
+- Description: `execute`, `submitDescription`
+- Triage: `readWorkspaceFile`, `editWorkspaceFile`, `createWorkspaceFile`, `deleteWorkspaceFile`, `runCommand`, `commitFix`, `submitTriage`, `report_obstacle`
+- Verification: `execute`, `submitVerification`
 
 ```js
 model: {
@@ -493,7 +502,7 @@ model: {
           toolCalls: [
             {
               id: "call_recon_2",
-              name: "submit_brief",
+              name: "submit_specialist_brief",
               arguments: {
                 intent: "Add division helper to src/index.ts",
                 architectureNotes: "Single module math helpers",
@@ -518,7 +527,7 @@ model: {
         toolCalls: [
           {
             id: "call_spec_1",
-            name: "submit_specialist_report",
+            name: "submit_findings_report",
             arguments: {
               status: "no_findings",
               findings: [],

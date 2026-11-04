@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const REAL_GIT = process.env.PARITY_REAL_GIT || "/usr/bin/git";
+const userArgs = process.argv.slice(2);
+const fakeGithubUrl = process.env.PARITY_FAKE_GITHUB_URL || "";
+const logDir = process.env.PARITY_SUBPROCESS_LOG_DIR || "";
+const clockFile = process.env.PARITY_CLOCK_FILE || "";
+const shaMapFile = process.env.PARITY_GIT_SHA_MAP_FILE || "";
+const role = process.env.ROLE || "web";
+
+let virtualEpochSec = 1768478400;
+if (clockFile && fs.existsSync(clockFile)) {
+  try {
+    const ms = Number.parseInt(fs.readFileSync(clockFile, "utf8").trim(), 10);
+    if (Number.isFinite(ms)) virtualEpochSec = Math.floor(ms / 1000);
+  } catch {
+    // ignore
+  }
+}
+
+// aliasToReal: { "1111...": "a3f9..." }, realToAlias: { "a3f9...": "1111..." }
+let aliasToReal = {};
+let realToAlias = {};
+if (shaMapFile && fs.existsSync(shaMapFile)) {
+  try {
+    aliasToReal = JSON.parse(fs.readFileSync(shaMapFile, "utf8"));
+    for (const [alias, real] of Object.entries(aliasToReal)) {
+      if (typeof real === "string" && real.length > 0) {
+        realToAlias[real] = alias;
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function translateArgToReal(arg) {
+  let out = arg;
+  for (const [alias, real] of Object.entries(aliasToReal)) {
+    if (out.includes(alias)) {
+      out = out.split(alias).join(real);
+    }
+  }
+  return out;
+}
+
+function translateOutputToAlias(text) {
+  let out = text;
+  if (fakeGithubUrl) {
+    out = out.split(fakeGithubUrl).join("https://github.com");
+  }
+  for (const [real, alias] of Object.entries(realToAlias)) {
+    if (out.includes(real)) {
+      out = out.split(real).join(alias);
+    }
+  }
+  return out;
+}
+
+function normalizeRecordedCwd(cwd) {
+  return cwd
+    .replace(/\/pr-agent-ws-[^/]+/g, "/pr-agent-ws-<workspace>")
+    .replace(/\/pr-agent-write-[^/]+/g, "/pr-agent-write-<workspace>");
+}
+
+function normalizeRecordedArgs(args) {
+  return args.map((arg) =>
+    arg
+      .replace(/\/pr-agent-ws-[^/]+/g, "/pr-agent-ws-<workspace>")
+      .replace(/\/pr-agent-write-[^/]+/g, "/pr-agent-write-<workspace>"),
+  );
+}
+
+const injectArgs = [];
+if (fakeGithubUrl) {
+  const base = fakeGithubUrl.endsWith("/") ? fakeGithubUrl : `${fakeGithubUrl}/`;
+  injectArgs.push("-c", `url.${base}.insteadOf=https://github.com/`);
+}
+
+const effectiveArgs = userArgs.map(translateArgToReal);
+
+const childEnv = {
+  ...process.env,
+  GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE || `@${virtualEpochSec} +0000`,
+  GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE || `@${virtualEpochSec} +0000`,
+};
+
+const child = spawn(REAL_GIT, [...injectArgs, ...effectiveArgs], {
+  cwd: process.cwd(),
+  env: childEnv,
+  stdio: ["inherit", "pipe", "pipe"],
+});
+
+const rawStdoutChunks = [];
+const rawStderrChunks = [];
+
+child.stdout.on("data", (chunk) => {
+  rawStdoutChunks.push(chunk);
+});
+
+child.stderr.on("data", (chunk) => {
+  rawStderrChunks.push(chunk);
+});
+
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.on(sig, () => {
+    try {
+      child.kill(sig);
+    } catch {
+      // ignore
+    }
+  });
+}
+
+child.on("close", (code, signal) => {
+  const stdoutText = translateOutputToAlias(Buffer.concat(rawStdoutChunks).toString("utf8"));
+  const stderrText = translateOutputToAlias(Buffer.concat(rawStderrChunks).toString("utf8"));
+
+  if (stdoutText.length > 0) {
+    process.stdout.write(stdoutText);
+  }
+  if (stderrText.length > 0) {
+    process.stderr.write(stderrText);
+  }
+
+  if (logDir && fs.existsSync(logDir)) {
+    try {
+      const seqFile = path.join(logDir, "seq.txt");
+      let seq = 1;
+      try {
+        seq = Number.parseInt(fs.readFileSync(seqFile, "utf8").trim(), 10) + 1;
+      } catch {
+        seq = 1;
+      }
+      fs.writeFileSync(seqFile, String(seq));
+      const record = {
+        seq,
+        kind: "subprocess",
+        binary: "git",
+        role,
+        argv: normalizeRecordedArgs(userArgs),
+        cwd: normalizeRecordedCwd(process.cwd()),
+        exitCode: code,
+        signal: signal || null,
+        stdout: stdoutText,
+        stderr: stderrText,
+      };
+      fs.writeFileSync(
+        path.join(logDir, `subproc-${String(seq).padStart(6, "0")}.json`),
+        JSON.stringify(record),
+      );
+    } catch {
+      // ignore logging error
+    }
+  }
+  if (signal) {
+    process.kill(process.pid, signal);
+  } else {
+    process.exit(code ?? 0);
+  }
+});

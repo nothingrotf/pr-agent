@@ -1,0 +1,30 @@
+{
+  "name": "baseline",
+  "description": "TypeScript baseline at pinned detached worktree 70dcb4810633d1408a1903c80b2bf74c664b91f9",
+  "baselineCommit": "70dcb4810633d1408a1903c80b2bf74c664b91f9",
+  "worktreePath": "/tmp/pr-agent-parity-worktrees/ts-baseline-70dcb481",
+  "roles": {
+    "web": {
+      "command": "node",
+      "args": [
+        "--import",
+        "${PARITY_ROOT}/shim/preload.mjs",
+        "${WORKTREE_PATH}/dist/index.js"
+      ],
+      "env": {
+        "ROLE": "web"
+      }
+    },
+    "worker": {
+      "command": "node",
+      "args": [
+        "--import",
+        "${PARITY_ROOT}/shim/preload.mjs",
+        "${WORKTREE_PATH}/dist/index.js"
+      ],
+      "env": {
+        "ROLE": "worker"
+      }
+    }
+  }
+}
