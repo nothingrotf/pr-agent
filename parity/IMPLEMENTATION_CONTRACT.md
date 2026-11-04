@@ -66,18 +66,21 @@ An implementation is launched as an OS process configured solely via environment
 
 To achieve byte-for-byte identical recordings across runs and across languages without modifying `src/`, the harness provides a language-neutral determinism contract through environment variables and an HTTP/shared-state control file:
 
-1. **Clock (`PARITY_CLOCK_FILE` / `PARITY_INITIAL_TIME_MS`)**:
+1. **Clock & Timers (`PARITY_CLOCK_FILE` / `PARITY_INITIAL_TIME_MS`)**:
    - The harness initializes the virtual clock at the scenario's `clock.initialIso` (default `2026-01-15T12:00:00.000Z`, epoch ms `1768478400000`) and writes the current epoch milliseconds to the atomic state file `$PARITY_CLOCK_FILE`.
-   - Whenever the implementation reads wall-clock time (`Date.now()`, `new Date()`, `performance.now()`, or Go's `time.Now()`), it reads the current virtual timestamp from `$PARITY_CLOCK_FILE`.
-   - Postgres `now()` / `CURRENT_TIMESTAMP` / `clock_timestamp()` queries routed through the Postgres wire proxy or session setup are synchronized to the same virtual clock.
+   - Whenever the implementation reads wall-clock or monotonic time (`Date.now()`, `new Date()`, `performance.now()`, `process.hrtime()`, or Go's `time.Now()`), it reads the current virtual timestamp from `$PARITY_CLOCK_FILE`.
+   - Application and SDK timers (`setTimeout`, `setInterval`, `node:timers/promises`, `AbortSignal.timeout`, `Effect.timeout`) follow the virtual clock:
+     - Periodic background timers (such as `worker.ts` 60s queue diagnostics, lease renewal intervals, and `pg-boss` maintenance/supervise/cron timers) register against the virtual clock and fire deterministically only when `advanceClock` / `tickClockMs` crosses their virtual deadline.
+     - Operation timeouts (`WEBHOOK_TIMEOUT_MS`, `PROVIDER_PROMPT_TIMEOUT_MS`, `REVIEW_SPECIALIST_TIMEOUT_MS`, `BOUND_POLICY_JUDGE_TIMEOUT_MS`, `CODE_MODE_TIMEOUT_MS`, `LOCAL_WORKSPACE_*_TIMEOUT_MS`, `HEALTH_DB_PING_TIMEOUT_MS`) and retry sleeps (`sleepForRetry`, Octokit retry-after, `sessionLock` retry, `reviewSummaryComment` retry, `transientConnect` retry) fire against the virtual clock when a fake server injects a virtual delay (`delayMs`) or when the process awaits a retry sleep.
+   - Postgres `now()`, `clock_timestamp()`, and `pgboss.job_now()` queries resolve via the database's `parity_sys` schema and DDL event trigger to the same virtual clock without rewriting SQL query strings on the wire.
 
-2. **Deterministic PRNG & UUIDs (`PARITY_RNG_SEED` + `PARITY_ROLE_NAMESPACE`)**:
-   - Each process receives `PARITY_RNG_SEED` (scenario seed) and its role identifier (`web` or `worker`).
-   - UUIDv4 generation (`crypto.randomUUID()`), random bytes (`crypto.randomBytes()`), random integers (`crypto.randomInt()`), and float RNG (`Math.random()`) are driven by a deterministic SHA-256 counter-mode DRBG seeded with `SHA256(PARITY_RNG_SEED + ":" + role + ":" + streamName)`.
-   - Separate deterministic streams are maintained per subsystem (`uuid`, `randomBytes`, `mathRandom`) so that an internal library call to `Math.random()` never shifts application UUID sequences.
+2. **Seeded Non-Constant PRNG & Recorded Collaborator Draws (`PARITY_RNG_SEED` + `PARITY_RNG_LOG_DIR`)**:
+   - Each process receives `PARITY_RNG_SEED` (scenario seed), its role identifier (`web` or `worker`), and `PARITY_RNG_LOG_DIR` (or `PARITY_CONTROL_URL`).
+   - Every randomness source (`Math.random`, `crypto.randomUUID`, `crypto.randomBytes`, `crypto.randomFillSync`, `crypto.randomInt`, `crypto.getRandomValues`, and Postgres `gen_random_uuid()`) is driven by a keyed SHA-256 counter-mode DRBG seeded with `SHA256(PARITY_RNG_SEED + ":" + role + ":" + source + ":" + counter)` that produces **varied, non-zero values** on every draw (never a constant `0`).
+   - Every draw is recorded as a collaborator event in the scenario recording (`kind: "rng_draw"`, `role`, `source`, `counter`, `value`, `caller` site label). A Go implementation must obtain random draws through the same seeded SHA-256 stream specification (or via the harness RNG endpoint/log) so that an extra or missing draw in any decision surfaces immediately as both a collaborator draw-count diff and a shifted value diff.
 
-3. **Zero Jitter & Deterministic Backoff**:
-   - Specialist initial jitter (`Math.random() * INITIAL_JITTER_MAX_MS`) and retry jitter evaluate deterministically under the seeded RNG (or `0` when `Math.random()` returns `0`).
+3. **Postgres Wire-Protocol Recording Without Silent Query Mutation**:
+   - `pg-proxy.mjs` records every frontend wire frame (`Query`, `Parse`, `Bind`, `Describe`, `Execute`, `Sync`, `Terminate`) exactly as sent by the implementation under test before forwarding to Postgres. If any proxy-side transformation is ever configured, the original wire payload is recorded verbatim in `sql` and any transformation is recorded separately in `proxyRewrite`.
 
 ---
 
