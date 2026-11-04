@@ -284,21 +284,27 @@ To deterministically test cancellation (`/cancel`, PR close, supersede `synchron
 }
 ```
 
-### 3.9 `concurrent` — Run multiple steps in parallel
+### 3.9 `concurrent` — Run multiple steps in parallel (barrier-ordered or outcome-set)
 
-Executes multiple sub-steps concurrently (with optional deterministic `delayMs` offset per branch) and awaits all branches.
+Executes multiple sub-steps concurrently. Do **not** use timing offsets (`delayMs`) to order branches; use named barriers (`waitForBarrier`, `signalBarrier`, or fake `holdBarrier` rules) to deterministically order concurrent branches.
+
+When a race has a genuinely nondeterministic winner (for example, two identical uninhibited requests racing for the same row lock), set `orderMode: "outcome_set"` so the recorder and differ compare the canonicalized multiset of branch outcomes (for example `{ statuses: [200, 202] }`) rather than the arrival interleaving. Every scenario using `outcome_set` must be documented in `parity/reports/aa.md`.
 
 ```js
 {
   type: "concurrent",
   label: "concurrent /review and /review force deliveries",
+  // "strict" (default, barrier-ordered) | "outcome_set" (compares canonicalized outcome multiset)
+  orderMode: "strict",
   branches: [
     {
-      delayMs: 0,
+      id: "branch-a",
       step: { type: "webhook", label: "first /review", /* ... */ },
+      signalBarrierOnStart: "branch-a-dispatched",
     },
     {
-      delayMs: 10,
+      id: "branch-b",
+      waitForBarrier: "branch-a-dispatched",
       step: { type: "webhook", label: "second /review force", /* ... */ },
     },
   ],
