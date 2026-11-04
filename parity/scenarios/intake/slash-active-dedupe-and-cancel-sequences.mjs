@@ -1,0 +1,288 @@
+import {
+  SHA_HEAD_1,
+  baseEnv,
+  baseFakes,
+  issueCommentPayload,
+  pullRequestPayload,
+  pullRequestReviewCommentPayload,
+} from "./fixtures/common.mjs";
+
+export default {
+  id: "intake/slash-active-dedupe-and-cancel-sequences",
+  title: "Slash active deduplication, /review force replacement, /triage scope conflict replies, and /cancel",
+  area: "intake",
+  description:
+    "Exercises slash_active partial unique index conflicts for /review, /describe, /triage (thread vs bulk winner reply), and /verify, /review force cancellation + replacement, /review approving awaiting pr_review_approvals, and /cancel active vs no-op.",
+  tags: ["slash", "dedupe", "force", "cancel", "approval"],
+
+  clock: {
+    initialIso: "2026-01-15T12:00:00.000Z",
+  },
+  seed: "intake/slash-active-dedupe-and-cancel-sequences",
+  roles: ["web"],
+  env: baseEnv({
+    FEATURE_REVIEW: "approval",
+    FEATURE_DESCRIBE: "auto",
+    FEATURE_VERIFICATION: "auto",
+    FEATURE_TRIAGE: "auto",
+  }),
+  fakes: baseFakes(),
+
+  steps: [
+    {
+      type: "webhook",
+      label: "open fork PR #1 by CONTRIBUTOR so pr_review_approvals is awaiting",
+      event: "pull_request",
+      delivery: "act-1-open-awaiting",
+      payload: pullRequestPayload({
+        action: "opened",
+        prNumber: 1,
+        authorAssociation: "CONTRIBUTOR",
+        headRepoId: 2001,
+        baseRepoId: 1001,
+        headSha: SHA_HEAD_1,
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "first /review on PR #1 queues slash review and approves pr_review_approvals (approved_by=slash)",
+      event: "issue_comment",
+      delivery: "act-2-review-first",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7401,
+        body: "/review",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "second /review on PR #1 while first is queued hits slash_active conflict and replies",
+      event: "issue_comment",
+      delivery: "act-3-review-dup",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7402,
+        body: "/review",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "/review force on PR #1 cancels first slash review and starts a replacement",
+      event: "issue_comment",
+      delivery: "act-4-review-force",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7403,
+        body: "/review force focus on security",
+        authorAssociation: "OWNER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "first /describe on PR #1 queues slash description alongside auto description",
+      event: "issue_comment",
+      delivery: "act-5-describe-first",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7404,
+        body: "/describe",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "second /describe on PR #1 hits slash_active conflict and replies DESCRIPTION_ALREADY_IN_PROGRESS",
+      event: "issue_comment",
+      delivery: "act-6-describe-dup",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7405,
+        body: "/describe",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "first /triage all on PR #1 queues bulk slash triage (scope=all)",
+      event: "issue_comment",
+      delivery: "act-7-triage-bulk",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7406,
+        body: "/triage all",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "inline thread /triage on PR #1 while bulk triage is active replies TRIAGE_FULL_RUN_IN_PROGRESS",
+      event: "pull_request_review_comment",
+      delivery: "act-8-triage-thread-vs-bulk",
+      payload: pullRequestReviewCommentPayload({
+        prNumber: 1,
+        commentId: 8401,
+        inReplyToId: 501,
+        body: "/triage",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "second /triage all on PR #1 while bulk triage is active replies TRIAGE_ALREADY_IN_PROGRESS",
+      event: "issue_comment",
+      delivery: "act-9-triage-bulk-dup",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7407,
+        body: "/triage all",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "first /verify on PR #1 queues slash verification",
+      event: "issue_comment",
+      delivery: "act-10-verify-first",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7408,
+        body: "/verify",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "second /verify on PR #1 while verification is active replies already in progress",
+      event: "issue_comment",
+      delivery: "act-11-verify-dup",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7409,
+        body: "/verify",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "/cancel on PR #1 cancels active slash review and replies Cancelled",
+      event: "issue_comment",
+      delivery: "act-12-cancel-active",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7410,
+        body: "/cancel",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "webhook",
+      label: "second /cancel on PR #1 when no review is active replies no review in progress",
+      event: "issue_comment",
+      delivery: "act-13-cancel-noop",
+      payload: issueCommentPayload({
+        prNumber: 1,
+        commentId: 7411,
+        body: "/cancel",
+        authorAssociation: "MEMBER",
+      }),
+      expectStatus: 200,
+    },
+    {
+      type: "dbSnapshot",
+      label: "after-slash-active-dedupe-and-cancel",
+      tables: "all",
+    },
+  ],
+
+  reach: {
+    webhookResponses: [
+      { label: "open fork PR #1 by CONTRIBUTOR so pr_review_approvals is awaiting", status: 200 },
+      {
+        label: "first /review on PR #1 queues slash review and approves pr_review_approvals (approved_by=slash)",
+        status: 200,
+      },
+      { label: "second /review on PR #1 while first is queued hits slash_active conflict and replies", status: 200 },
+      { label: "/review force on PR #1 cancels first slash review and starts a replacement", status: 200 },
+      {
+        label: "inline thread /triage on PR #1 while bulk triage is active replies TRIAGE_FULL_RUN_IN_PROGRESS",
+        status: 200,
+      },
+      { label: "/cancel on PR #1 cancels active slash review and replies Cancelled", status: 200 },
+      { label: "second /cancel on PR #1 when no review is active replies no review in progress", status: 200 },
+    ],
+    httpCalls: [
+      { service: "github", method: "GET", pathPattern: "^/app$", minCount: 1 },
+    ],
+    gitCalls: [],
+    logs: [
+      { event: "agent_work_enqueued", minCount: 5 },
+      { event: "agent_work_cancel_requested", minCount: 2 },
+      { event: "ignored_slash_cancel_no_active_review", minCount: 1 },
+    ],
+    dbRows: [
+      {
+        table: "pr_review_approvals",
+        where: {
+          resource_key: "acme/demo#1",
+          state: "approved",
+          approved_by: "slash",
+        },
+        minCount: 1,
+      },
+      {
+        table: "agent_work_items",
+        where: {
+          resource_key: "acme/demo#1",
+          type: "review",
+          source: "slash",
+          status: "cancelled",
+        },
+        minCount: 2,
+      },
+      {
+        table: "agent_work_items",
+        where: {
+          resource_key: "acme/demo#1",
+          type: "description",
+          source: "slash",
+          status: "queued",
+        },
+        minCount: 1,
+      },
+      {
+        table: "agent_work_items",
+        where: {
+          resource_key: "acme/demo#1",
+          type: "triage",
+          source: "slash",
+          status: "queued",
+        },
+        minCount: 1,
+      },
+      {
+        table: "agent_work_items",
+        where: {
+          resource_key: "acme/demo#1",
+          type: "verification",
+          source: "slash",
+          status: "queued",
+        },
+        minCount: 1,
+      },
+    ],
+  },
+};
